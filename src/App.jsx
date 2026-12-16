@@ -45,7 +45,20 @@ const STORAGE_KEY = "financieel-plan-v1";
 // doorstuurt naar api.anthropic.com. Zet de URL van die backend hier in je .env als
 // VITE_CHAT_PROXY_URL=https://jouw-backend.example.com/chat — zonder deze instelling blijft
 // de chat netjes uitgeschakeld i.p.v. foutmeldingen te tonen. Zie README.md.
-const CHAT_PROXY_URL = import.meta.env.VITE_CHAT_PROXY_URL || "";
+// Standaard: de meegeleverde Vercel-functie api/chat.js. Zet VITE_CHAT_PROXY_URL op een lege waarde om de AI volledig uit te zetten.
+const CHAT_PROXY_URL = import.meta.env.VITE_CHAT_PROXY_URL ?? "/api/chat";
+
+// Vertaalt een fout van de AI-backend naar een begrijpelijke melding.
+async function aiFoutmelding(res) {
+  let detail = "";
+  try { const j = await res.json(); detail = (j && (j.error && (j.error.message || j.error))) || ""; } catch {}
+  if (/ANTHROPIC_API_KEY/.test(String(detail))) return "De AI-koppeling is nog niet ingesteld: de API-sleutel ontbreekt op de server.";
+  if (res.status === 404) return "De AI-koppeling is op deze website niet beschikbaar.";
+  if (res.status === 401) return "De API-sleutel op de server is ongeldig.";
+  if (res.status === 403) return "Deze website mag de AI-koppeling niet gebruiken (controleer ALLOWED_ORIGIN).";
+  if (res.status === 429 || res.status === 529) return "De AI-dienst is even overbelast. Probeer het over een minuutje opnieuw.";
+  return "De AI-dienst gaf een fout (" + res.status + (detail ? ": " + String(detail).slice(0, 120) : "") + ").";
+}
 
 
 const INVEST_CATS = [
@@ -1872,10 +1885,11 @@ const AI_SCHEMA = `{
   "dienstenPosten": [ { "omschrijving": "", "jaar1": 0, "jaar2": 0, "jaar3": 0, "bron": "bestand|assumptie" } ],
   "werkkapitaal": { "klantenkredietDagen": 30, "leverancierskredietDagen": 30 },
   "assumpties": [ "korte zin" ],
-  "verbeterpunten": [ "wat ontbreekt of moet de ondernemer nog verifiëren" ]
+  "verbeterpunten": [ "wat ontbreekt of moet de ondernemer nog verifiëren" ],
+  "vragen": [ { "vraag": "korte, gerichte bijvraag", "waarom": "wat het antwoord verandert aan het plan" } ]
 }`;
 
-async function vraagAiVoorstel(beschrijving, bestandTekst) {
+async function vraagAiVoorstel(beschrijving, bestandTekst, antwoorden = []) {
   const prompt = `Je helpt een Belgische starter bij het opstellen van een eerste concept van een financieel plan (BEGAAP, 3 jaar).
 Je krijgt een vrije omschrijving van de onderneming en/of de inhoud van een Excel-bestand met cijfers. Maak een eerste voorstel en antwoord UITSLUITEND met één JSON-object volgens dit schema (geen uitleg, geen markdown):
 
@@ -1890,26 +1904,34 @@ Regels:
 - "dienstenPosten" = diensten en diverse goederen (rubriek 61): huur, verzekeringen, boekhouder, energie, kantoor, telefoon/internet, marketing, voertuigkosten, enz.
 - Zet "bron":"bestand" enkel als de waarde letterlijk of door eenvoudige optelling uit het bestand komt; anders "assumptie" (je eigen redelijke schatting op basis van de tekst en gangbare Belgische sectorwaarden). Verzin niets wat niet nodig is, maar zorg dat het voorstel als geheel sluitend is (financiering ≈ investeringen + startkas).
 - Als het bestand een historiek of begroting bevat, neem die over en extrapoleer enkel waar jaren ontbreken.
-- Laat onbekende tekstvelden leeg. Gebruik bij "verbeterpunten" 2–6 concrete aandachtspunten of vragen aan de ondernemer.
+- Maak ALTIJD een volledig plan, ook als je enkel een korte omschrijving krijgt: vul investeringen, financiering, 3 jaren exploitatie, rubriek 61 (minstens huur of kantoor, verzekeringen, boekhouder/accountant, telefoon/internet, IT/software, marketing en waar relevant voertuigkosten), werkkapitaal en de bedrijfsgegevens in. Wat de ondernemer niet vermeldt, raam je zelf met realistische Belgische sectorwaarden en markeer je als "assumptie". Licht elke belangrijke assumptie toe in "assumpties" (max. 12, kort).
+- Rekent de ondernemer per maand (bv. "11.200 euro omzet per maand"), reken dan om naar jaarbedragen (× 12). Houd voor jaar 1 rekening met een opstartperiode als dat realistisch is, en laat jaar 2 en 3 matig groeien (tenzij de tekst iets anders zegt).
+- Bij een BV/CV/NV: voorzie een realistische bruto bezoldiging voor de bedrijfsleider die de vennootschap kan dragen (zeker als er genoeg winst is: denk aan de voorwaarde voor het verlaagd tarief vennootschapsbelasting na de startjaren). Bij een eenmanszaak: voorzie realistische privé-opnames.
+- Financiering: zorg dat eigen inbreng + leningen de investeringen plus een redelijke startkas (bv. 2 à 3 maanden vaste kosten) dekken. Vermeldt de ondernemer geen financiering, ga dan uit van een eigen inbreng (bij een vennootschap: een geloofwaardig aanvangsvermogen) en vul aan met een banklening indien nodig.
+- Laat onbekende tekstvelden (naam, adres) leeg in plaats van ze te verzinnen. Gebruik bij "verbeterpunten" 2–6 concrete aandachtspunten.
+- "vragen": stel maximaal 3 korte, gerichte bijvragen, ENKEL over gegevens die je niet redelijk kan afleiden en die het plan sterk veranderen (bv. startdatum, eigen inbreng, personeel, pand huren of kopen, grote investeringen, wie de klanten zijn). Stel geen vraag die al beantwoord is in de omschrijving of in de antwoorden hieronder. Zijn er geen zulke hiaten, geef dan een lege lijst. Vul het plan hoe dan ook volledig in met assumpties; de vragen dienen enkel om het nauwkeuriger te maken.
 - Schrijf alle tekst in het Nederlands (Vlaams).
 
 === OMSCHRIJVING VAN DE ONDERNEMER ===
 ${beschrijving.trim() || "(geen omschrijving gegeven)"}
 
 === INHOUD VAN HET BESTAND ===
-${bestandTekst.trim() || "(geen bestand geüpload)"}`;
+${bestandTekst.trim() || "(geen bestand geüpload)"}
 
-  if (!CHAT_PROXY_URL) throw new Error("AI-koppeling niet ingesteld (VITE_CHAT_PROXY_URL)");
+=== ANTWOORDEN OP EERDERE BIJVRAGEN ===
+${antwoorden.length ? antwoorden.map((x) => `Vraag: ${x.vraag}\nAntwoord: ${x.antwoord}`).join("\n\n") : "(geen)"}`;
+
+  if (!CHAT_PROXY_URL) throw new Error("De AI-koppeling staat uit op deze website.");
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 90000);
   try {
     const res = await fetch(CHAT_PROXY_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 4000, messages: [{ role: "user", content: prompt }] }),
+      body: JSON.stringify({ max_tokens: 8000, messages: [{ role: "user", content: prompt }] }),
       signal: ctrl.signal,
     });
-    if (!res.ok) throw new Error("AI-dienst gaf status " + res.status);
+    if (!res.ok) throw new Error(await aiFoutmelding(res));
     const json = await res.json();
     const txt = (json.content || []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
     const a = txt.indexOf("{"), b = txt.lastIndexOf("}");
@@ -1923,7 +1945,7 @@ ${bestandTekst.trim() || "(geen bestand geüpload)"}`;
 // ---- 5. Opschonen en valideren van een voorstel -----------------------
 function schoonVoorstel(raw) {
   const r = raw || {};
-  const uit = { bedrijf: {}, investeringen: [], financiering: [], exploitatie: null, dienstenPosten: [], assumpties: [], werkkapitaal: null, verbeterpunten: [] };
+  const uit = { bedrijf: {}, investeringen: [], financiering: [], exploitatie: null, dienstenPosten: [], assumpties: [], werkkapitaal: null, verbeterpunten: [], vragen: [] };
 
   const b = r.bedrijf || {};
   ["naam", "sector"].forEach((k) => { const t = tekstVeld(b[k], 200); if (t) uit.bedrijf[k] = t; });
@@ -1997,6 +2019,10 @@ function schoonVoorstel(raw) {
   }
   (Array.isArray(r.assumpties) ? r.assumpties : []).slice(0, 12).forEach((a) => { const t = tekstVeld(typeof a === "string" ? a : a && a.tekst, 300); if (t) uit.assumpties.push(t); });
   (Array.isArray(r.verbeterpunten) ? r.verbeterpunten : []).slice(0, 8).forEach((a) => { const t = tekstVeld(a, 300); if (t) uit.verbeterpunten.push(t); });
+  (Array.isArray(r.vragen) ? r.vragen : []).slice(0, 3).forEach((q) => {
+    const vraag = tekstVeld(typeof q === "string" ? q : q && q.vraag, 250);
+    if (vraag) uit.vragen.push({ vraag, waarom: tekstVeld(q && q.waarom, 250) || "" });
+  });
   return uit;
 }
 
@@ -2031,6 +2057,8 @@ function StartTab({ data, setData, onKlaar, onGeenData }) {
   const [keuze, setKeuze] = useState({});
   const [melding, setMelding] = useState("");
   const [aiGebruikt, setAiGebruikt] = useState(true);
+  const [qa, setQa] = useState([]); // eerder beantwoorde bijvragen [{ vraag, antwoord }]
+  const [antwoorden, setAntwoorden] = useState({}); // antwoorden op de huidige bijvragen, per index
   const fileRef = useRef(null);
 
   const kiesBestand = async (file) => {
@@ -2046,20 +2074,23 @@ function StartTab({ data, setData, onKlaar, onGeenData }) {
     }
   };
 
-  const genereer = async () => {
-    setFout(""); setMelding(""); setVoorstel(null);
+  const genereer = async (qaLijst = []) => {
+    setFout(""); setMelding("");
     if (!beschrijving.trim() && !bestand) { setFout("Beschrijf je onderneming of upload een bestand om te starten."); return; }
     setBezig(true);
     let v = null, ai = true;
     try {
-      v = schoonVoorstel(await vraagAiVoorstel(beschrijving, bestand ? bestand.tekst : ""));
+      v = schoonVoorstel(await vraagAiVoorstel(beschrijving, bestand ? bestand.tekst : "", qaLijst));
+      setQa(qaLijst);
+      setAntwoorden({});
     } catch (e) {
       ai = false;
       if (bestand) {
         v = schoonVoorstel(heuristischVoorstel(bestand.tekst));
         v.verbeterpunten.unshift("De AI-koppeling was niet beschikbaar; dit voorstel komt enkel uit eenvoudige herkenning in je bestand. Je omschrijving is niet gebruikt.");
       } else {
-        setFout("De AI-koppeling is momenteel niet beschikbaar, en zonder bestand kan ik uit enkel een tekst geen voorstel maken. Upload een Excel/CSV of vul het plan manueel in.");
+        const reden = e && e.name === "AbortError" ? "De AI deed er te lang over." : (e && e.message) || "De AI-koppeling is momenteel niet beschikbaar.";
+        setFout(reden + " Zonder AI kan ik uit enkel een tekst geen voorstel maken. Probeer het later opnieuw, upload een Excel/CSV of vul het plan manueel in.");
       }
     }
     setBezig(false);
@@ -2157,8 +2188,8 @@ function StartTab({ data, setData, onKlaar, onGeenData }) {
       {melding && <div className="fp-alert fp-alert-good"><Check size={16} /> <span>{melding}</span></div>}
 
       <div className="fp-start-actions">
-        <button className="fp-btn-primary" onClick={genereer} disabled={bezig}>
-          {bezig ? <><Loader2 size={16} className="fp-spin" /> Voorstel wordt opgemaakt…</> : <><Sparkles size={16} /> Maak een eerste voorstel</>}
+        <button className="fp-btn-primary" onClick={() => genereer([])} disabled={bezig}>
+          {bezig ? <><Loader2 size={16} className="fp-spin" /> Voorstel wordt opgemaakt…</> : <><Sparkles size={16} /> {voorstel ? "Maak een nieuw voorstel" : "Maak een eerste voorstel"}</>}
         </button>
         <button className="fp-btn-secondary" onClick={onGeenData}>Ik vul alles zelf in</button>
       </div>
@@ -2170,6 +2201,24 @@ function StartTab({ data, setData, onKlaar, onGeenData }) {
             Alle bedragen en teksten hieronder kan je hier al aanpassen; de totalen worden meteen herberekend. Aangevinkte onderdelen vervangen de huidige inhoud van dat tabblad (assumpties worden aangevuld).
             {!aiGebruikt && " (Beperkte herkenning zonder AI.)"}
           </p>
+
+          {voorstel.vragen && voorstel.vragen.length > 0 && (
+            <div className="fp-prop-sec fp-prop-vragen">
+              <div className="fp-prop-head"><span className="fp-prop-title">Nog {voorstel.vragen.length === 1 ? "een vraag" : voorstel.vragen.length + " vragen"} om je plan nauwkeuriger te maken</span></div>
+              <p className="fp-field-hint">Het voorstel hieronder is al volledig ingevuld met assumpties. Beantwoord deze vragen als je wil, dan werk ik het voorstel bij. Je mag ze ook overslaan.</p>
+              {voorstel.vragen.map((q, i) => (
+                <div key={i} className="fp-vraag">
+                  <label>{q.vraag}</label>
+                  {q.waarom && <p className="fp-field-hint" style={{ margin: "2px 0 6px" }}>{q.waarom}</p>}
+                  <input type="text" value={antwoorden[i] || ""} onChange={(e) => setAntwoorden((a) => ({ ...a, [i]: e.target.value }))} placeholder="Je antwoord" />
+                </div>
+              ))}
+              <button className="fp-btn-primary" disabled={bezig || !Object.values(antwoorden).some((t) => t && t.trim())}
+                onClick={() => genereer([...qa, ...voorstel.vragen.map((q, i) => ({ vraag: q.vraag, antwoord: (antwoorden[i] || "").trim() })).filter((x) => x.antwoord)])}>
+                {bezig ? <><Loader2 size={16} className="fp-spin" /> Voorstel wordt bijgewerkt…</> : <><Sparkles size={16} /> Werk het voorstel bij met mijn antwoorden</>}
+              </button>
+            </div>
+          )}
 
           <div className="fp-prop-summary">
             <div><span>Investeringen bij opstart</span><b>{eur(kandCalc.totalInvest)}</b></div>
@@ -2591,13 +2640,14 @@ function ChatBox({ title, placeholder, context }) {
       const res = await fetch(CHAT_PROXY_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 1000, messages: apiMessages }),
+        body: JSON.stringify({ max_tokens: 1000, messages: apiMessages }),
       });
+      if (!res.ok) throw new Error(await aiFoutmelding(res));
       const json = await res.json();
       const textOut = (json.content || []).filter((c) => c.type === "text").map((c) => c.text).join("\n").trim();
       setMessages((m) => [...m, { role: "assistant", content: textOut || "Sorry, daar kwam geen antwoord uit. Probeer het opnieuw." }]);
-    } catch {
-      setMessages((m) => [...m, { role: "assistant", content: "Er ging iets mis bij het ophalen van een antwoord. Probeer het later opnieuw." }]);
+    } catch (e) {
+      setMessages((m) => [...m, { role: "assistant", content: (e && e.message) || "Er ging iets mis bij het ophalen van een antwoord. Probeer het later opnieuw." }]);
     } finally {
       setLoading(false);
     }
@@ -2612,7 +2662,7 @@ function ChatBox({ title, placeholder, context }) {
       </button>
       {open && !CHAT_PROXY_URL && (
         <div className="fp-chat-body">
-          <p className="fp-chat-empty">Deze functie staat uit op deze website. Ze heeft een eigen backend nodig die je Anthropic API-sleutel veilig verbergt — zie README.md ("VITE_CHAT_PROXY_URL") om ze aan te zetten.</p>
+          <p className="fp-chat-empty">Deze functie staat uit op deze website. Zie README.md ("AI-functies") om ze aan te zetten.</p>
         </div>
       )}
       {open && CHAT_PROXY_URL && (
@@ -3313,6 +3363,10 @@ const CSS = `
 .fp-prop-count{ font-size:12px; color:var(--ink-soft); }
 .fp-prop-dl{ display:grid; grid-template-columns:150px 1fr; gap:6px 14px; margin:0; font-size:13.5px; }
 .fp-prop-dl dt{ color:var(--ink-soft); } .fp-prop-dl dd{ margin:0; }
+.fp-prop-vragen{ border-color:var(--gold, #b8893b); background:rgba(184,137,59,.06); }
+.fp-vraag{ margin:10px 0 12px; }
+.fp-vraag label{ display:block; font-weight:600; font-size:14px; }
+.fp-vraag input{ width:100%; box-sizing:border-box; }
 .fp-prop-list{ margin:0; padding-left:18px; font-size:13.5px; line-height:1.55; }
 .fp-prop-line{ margin:0; font-size:13.5px; }
 .fp-bron{ font-size:11px; padding:2px 8px; border-radius:999px; white-space:nowrap; }

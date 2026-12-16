@@ -1,38 +1,46 @@
-// Vercel Serverless Function: veilige doorgeefluik naar de Anthropic API.
+// Vercel Serverless Function: veilig doorgeefluik naar de Anthropic API.
 // De API-sleutel staat ENKEL hier op de server (omgevingsvariabele ANTHROPIC_API_KEY),
 // nooit in de website-code. Zet in Vercel > Settings > Environment Variables:
 //   ANTHROPIC_API_KEY = sk-ant-...            (verplicht)
-//   ANTHROPIC_MODEL   = claude-sonnet-4-6     (optioneel)
-//   ALLOWED_ORIGIN    = https://jouwdomein.be (optioneel, beperkt wie de functie mag oproepen)
-// en in je build-instellingen: VITE_CHAT_PROXY_URL = /api/chat
+//   ANTHROPIC_MODEL   = claude-sonnet-5-5     (optioneel)
+//   ALLOWED_ORIGIN    = https://www.jouwdomein.be,https://jouwdomein.be
+//                       (optioneel, kommagescheiden: beperkt welke websites de functie mogen oproepen)
 
 export default async function handler(req, res) {
-  const allowed = process.env.ALLOWED_ORIGIN;
-  if (allowed && req.headers.origin && req.headers.origin !== allowed) {
+  const allowed = (process.env.ALLOWED_ORIGIN || "").split(",").map((s) => s.trim().replace(/\/$/, "")).filter(Boolean);
+  if (allowed.length && req.headers.origin && !allowed.includes(req.headers.origin)) {
     return res.status(403).json({ error: "Niet toegestaan" });
   }
   if (req.method !== "POST") return res.status(405).json({ error: "Enkel POST" });
   if (!process.env.ANTHROPIC_API_KEY) return res.status(500).json({ error: "ANTHROPIC_API_KEY ontbreekt" });
 
-  const body = typeof req.body === "string" ? JSON.parse(req.body || "{}") : (req.body || {});
+  let body;
+  try {
+    body = typeof req.body === "string" ? JSON.parse(req.body || "{}") : (req.body || {});
+  } catch {
+    return res.status(400).json({ error: "Ongeldige aanvraag" });
+  }
   const messages = Array.isArray(body.messages) ? body.messages.slice(-20) : [];
   if (!messages.length) return res.status(400).json({ error: "Geen berichten" });
-  const totaleLengte = JSON.stringify(messages).length;
-  if (totaleLengte > 60000) return res.status(413).json({ error: "Bericht te lang" });
+  if (JSON.stringify(messages).length > 60000) return res.status(413).json({ error: "Bericht te lang" });
 
-  const upstream = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": process.env.ANTHROPIC_API_KEY,
-      "anthropic-version": "2023-06-01",
-    },
-    body: JSON.stringify({
-      model: process.env.ANTHROPIC_MODEL || "claude-sonnet-4-6",
-      max_tokens: Math.min(Number(body.max_tokens) || 1000, 4000),
-      messages,
-    }),
-  });
-  const data = await upstream.json();
-  return res.status(upstream.status).json(data);
+  try {
+    const upstream = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": process.env.ANTHROPIC_API_KEY,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify({
+        model: process.env.ANTHROPIC_MODEL || "claude-sonnet-5-5",
+        max_tokens: Math.min(Number(body.max_tokens) || 1000, 8000),
+        messages,
+      }),
+    });
+    const data = await upstream.json();
+    return res.status(upstream.status).json(data);
+  } catch (e) {
+    return res.status(502).json({ error: "AI-dienst niet bereikbaar" });
+  }
 }

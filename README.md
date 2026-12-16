@@ -81,27 +81,29 @@ duidelijke DNS-instructies te zien.
   de bezoeker met een vooringevulde aanvraag naar het e-mailadres dat in `src/App.jsx` is
   ingesteld in het object `PRAKTIJK`. Pas dat adres, je titel en je ITAA-nummer aan naar wens.
 
-### AI-functies (optioneel): chatvakjes en "eerste voorstel"
+### AI-functies: chatvakjes en "eerste voorstel"
 
-De chatvakjes ("Vragen over …") en het eerste voorstel op het Start-tabblad gebruiken in
-Claude.ai een speciale verbinding die daar zonder eigen API-sleutel werkt. Op een eigen website
-bestaat die niet, en **een Anthropic API-sleutel mag nooit rechtstreeks in website-code staan**
-(iedereen die je site bezoekt zou hem kunnen stelen). Daarom staan deze functies standaard
-**uit**: de chatvakjes tonen een korte uitleg, en het Start-tabblad valt terug op eenvoudige
-herkenning van labels in een opgeladen Excel/CSV-bestand.
+De chatvakjes ("Vragen over …") en het eerste voorstel op het Start-tabblad gebruiken de
+meegeleverde Vercel-functie `api/chat.js`. Die houdt je Anthropic API-sleutel op de server:
+**een API-sleutel mag nooit rechtstreeks in website-code staan.**
 
-Aanzetten op Vercel (de doorgeefluik zit al in dit project, in `api/chat.js`):
+Op het Start-tabblad maakt de AI uit een korte omschrijving een volledig plan (investeringen,
+financiering, 3 jaar resultatenrekening, rubriek 61, werkkapitaal). Wat ontbreekt, vult hij in met
+assumpties. Mist er iets belangrijks, dan stelt hij maximaal drie gerichte bijvragen; met de
+antwoorden wordt het voorstel bijgewerkt.
 
-1. Zet het project op Vercel (zie optie B).
-2. Ga naar *Settings → Environment Variables* en voeg toe:
-   - `ANTHROPIC_API_KEY` = je sleutel uit console.anthropic.com
-   - `VITE_CHAT_PROXY_URL` = `/api/chat`
-   - optioneel `ALLOWED_ORIGIN` = `https://jouwdomein.be`
-3. Klik *Redeploy*. De AI-functies werken dan automatisch.
+Aanzetten op Vercel:
 
-Let op: elke vraag kost een klein bedrag op je Anthropic-account. Zet in de Anthropic-console
-een maandlimiet. Op Netlify of Cloudflare werkt hetzelfde principe met hun eigen
-"functions"; de code in `api/chat.js` is daar met kleine aanpassingen bruikbaar.
+1. Maak een API-sleutel aan op [console.anthropic.com](https://console.anthropic.com) en zet er
+   een maandlimiet op.
+2. Ga in Vercel naar *Settings → Environment Variables* en voeg toe:
+   - `ANTHROPIC_API_KEY` = je sleutel (verplicht)
+   - `ALLOWED_ORIGIN` = `https://www.financieelplan.be,https://financieelplan.be` (aanbevolen)
+3. Ga naar *Deployments*, klik bij de bovenste op `⋯` → *Redeploy*.
+
+Zonder sleutel tonen de AI-functies een duidelijke melding en valt het Start-tabblad terug op
+eenvoudige herkenning van labels in een opgeladen Excel/CSV-bestand. Elke vraag kost een klein
+bedrag op je Anthropic-account.
 
 ## Voor je de site online zet
 
